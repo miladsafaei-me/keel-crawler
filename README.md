@@ -417,4 +417,4 @@ aggregates and link to the idea; fetch only through the pool, a few requests eve
 
 git-tag based, no PyPI. Tag `vX.Y.Z` must equal `pyproject` version; any `src/`
 change must bump. Enforced by `.github/workflows/version-guard.yml`. Release with
-`~/www/keel-kit/scripts/keel-release.sh <ver>`.
+`~/www/Keel/keel-kit/scripts/keel-release.sh <ver>`.

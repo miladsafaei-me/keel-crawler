@@ -2,7 +2,7 @@
 
 Guidance for Claude Code in **keel-crawler**, a reusable Keel **package** (not a
 consumer app). Inherits the global rules in `~/.claude/CLAUDE.md` and the Keel
-methodology in `~/www/keel-kit/methodology/`.
+methodology in `~/www/Keel/keel-kit/methodology/`.
 
 ## Task tracking
 
