@@ -12,7 +12,7 @@ today, plus parallel/paced fetching and automatic URL discovery.
 | **1 — Resilience / anti-bot** | `BrowserFetcher` (crawl4ai) with the retry ladder (transient → egress swap → proxy rotation), Cloudflare/DataDome/429 classifiers, Mihomo proxy client + scoring (disable + reset), the **self-maintaining public-proxy pool** (`proxy.pool`: 55 published lists, target-verified, per-address budgets, refills itself as addresses die, self-pruning store — stdlib only, no extra needed), egress-IP probe, pluggable captcha-solver hook, `link_harvest` DOM link discovery. Browser pieces behind the `browser` extra. | ✅ |
 | **2 — Normalization** | HTML/Markdown → LLM-ready text (`clean/markdown.py`) + `SnapshotStore` (`{domain}.md`, traversal-safe, prompt-wrap separated from storage). | ✅ |
 | **3 — Orchestration** | Generic `CrawlJob` status machine, `CrawlSpec`, `run_batch`, transport adapters, progress protocol. | ✅ |
-| **4 — Source monitoring (RSS)** | `feedparser` poll → dedup → stage → deterministic pre-filter (`rss/`). LLM triage/selection is a host hook → **keel-content**. Behind the `rss` extra. | ✅ |
+| **4 — Source monitoring (RSS)** | Per-category watchlist file, `feedparser` poll → dedup → stage → deterministic pre-filter → events per category (`rss/`). LLM triage/selection is a host hook → **keel-content**. Behind the `rss` extra. | ✅ |
 | **6 — Company registers** | Official company registers read by number, no key: the UK's Companies House (its public page) and the Czech ARES (JSON), each with its current officers (name, role, appointment date; never a birth date or an address); a jurisdiction vocabulary, number normalisation and a search page per register a script cannot read (`registries/`). Pure `requests`. | ✅ |
 | **8 — Archive dates** | The earliest Wayback Machine capture of a site whose page already contains given words, so a parked domain is never read as the business (`archive.py`, `earliest_capture`). A page the archive throttles stops the search rather than dating the site too late. Pure `requests`. | ✅ |
 | **7 — Screenshots by version** | A page rendered full-height at 1280 px as WebP with a map of its text blocks and their rectangles, kept in a store that replaces the shot of an unchanged page and keeps both versions around a change the consumer marks as mattering (`shots.py`: `render_page`, `Renderer`, `shoot_page` for a page the consumer already has open in its own browser, `ShotInbox` for shots taken before the reading's verdict is known, `ShotStore`, `find_block`, `frame`). A render is given a deadline: a watchdog kills the browser and the next page gets a fresh one. The version stamp is the render time; the reading it belongs to sits beside it. Needs the `browser` extra to render; the store needs nothing. | ✅ |
@@ -373,12 +373,28 @@ jobs = run_batch(specs, fetch_fn=http_fetch_fn(HttpFetcher()))   # -> CrawlJob r
 ## Use (Layer 4 — RSS)
 
 ```bash
-python manage.py crawler_rss_poll        # poll -> stage -> deterministic filter -> triage hook
+python manage.py crawler_rss_sources sources.yaml [--prune]   # per-category watchlist file -> FeedSource rows
+python manage.py crawler_rss_sources --export sources.yaml    # rows -> file, after an admin edit
+python manage.py crawler_rss_poll [--category C]              # poll -> stage -> deterministic filter -> triage hook
+python manage.py crawler_rss_digest --json d.json --md d.md   # waiting items as events, per category
+python manage.py crawler_rss_mark verdicts.json               # an editor's selected/discarded/processed verdicts
 ```
+
+- **Per-category watchlist.** `FeedSource.category` is the host's section (a topic slug); empty means a feed that
+  serves every section. The file maps a category to its feeds (`url`, `name`, `weight`, `active`); `general` is the
+  empty category. Categorised feeds are polled first, and an item an uncategorised feed staged first moves to the
+  categorised feed that also carries it, so the specific category wins.
+- **Events.** `rss.cluster.cluster_items` groups items whose headlines share enough tokens (numbers included) within
+  a time window; `rss.digest.build_digest` clusters across all feeds and files each event under the category most of
+  its categorised items carry.
+- **Links** are stored without `utm_*` and click-id parameters, so they can be cited as they are.
+- **Admin.** `rss.admin.FeedSourceAdmin` and `FeedItemCandidateAdmin` ship unregistered; a host registers them (and
+  can set `category_choices` to turn the category into a select).
 
 The LLM "is this newsworthy?" step is the host `triage_hook`
 (`KEEL_CRAWLER["rss"]["triage_hook"]`, a dotted path) — that logic lives in
-keel-content, not here.
+keel-content, not here. A host that selects in a writing session instead reads the
+digest and applies its verdicts with `crawler_rss_mark`.
 
 ## Use (Layer 4b: TradingView ideas and price bars, no model)
 

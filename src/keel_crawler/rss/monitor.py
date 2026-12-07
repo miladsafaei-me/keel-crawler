@@ -35,6 +35,21 @@ def _entry_guid(entry: Any) -> str:
     return guid[:800]
 
 
+_TRACKING = ("utm_", "fbclid", "gclid", "mc_cid", "mc_eid")
+
+
+def clean_link(url: str) -> str:
+    """The entry link without campaign tracking parameters, so it can be cited as is."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if not k.lower().startswith(_TRACKING)]
+    return urlunsplit(parts._replace(query=urlencode(kept)))
+
+
 def _build_candidate(source: FeedSource, entry: Any, guid: str) -> FeedItemCandidate:
     """Build (unsaved) a candidate row from a feed entry."""
     summary = (entry.get("summary") or entry.get("description") or "").strip()
@@ -42,7 +57,7 @@ def _build_candidate(source: FeedSource, entry: Any, guid: str) -> FeedItemCandi
         guid=guid,
         source=source,
         title=(entry.get("title") or "").strip()[:500],
-        link=(entry.get("link") or "").strip()[:1000],
+        link=clean_link((entry.get("link") or "").strip())[:1000],
         summary=summary,
         author=(entry.get("author") or "").strip()[:200],
         published_at=_parse_published(entry),
@@ -52,6 +67,9 @@ def _build_candidate(source: FeedSource, entry: Any, guid: str) -> FeedItemCandi
 
 def _stage_entries(source: FeedSource, entries: list[Any]) -> int:
     """Stage all unseen entries for one feed in a single query + one bulk insert.
+
+    An entry already staged from an uncategorised feed is re-homed to this feed when
+    this one has a category; its status and verdicts are kept.
 
     Replaces the per-entry ``get_or_create`` (N selects + N inserts) with one
     ``guid__in`` lookup and one ``bulk_create``. ``ignore_conflicts`` absorbs the
@@ -64,9 +82,16 @@ def _stage_entries(source: FeedSource, entries: list[Any]) -> int:
             by_guid[guid] = _build_candidate(source, entry, guid)
     if not by_guid:
         return 0
-    existing = set(
-        FeedItemCandidate.objects.filter(guid__in=list(by_guid)).values_list("guid", flat=True)
+    rows = FeedItemCandidate.objects.filter(guid__in=list(by_guid)).values_list(
+        "guid", "pk", "source__category"
     )
+    existing = {guid for guid, _, _ in rows}
+    if source.category:
+        # An item first staged from an uncategorised feed moves to this categorised one,
+        # so the more specific category wins whichever feed was polled first.
+        claim = [pk for _, pk, cat in rows if not cat]
+        if claim:
+            FeedItemCandidate.objects.filter(pk__in=claim).update(source=source)
     fresh = [cand for guid, cand in by_guid.items() if guid not in existing]
     if fresh:
         FeedItemCandidate.objects.bulk_create(fresh, ignore_conflicts=True, batch_size=500)
@@ -89,7 +114,8 @@ def poll_feeds(
 
     if sources is None:
         sources = FeedSource.objects.filter(is_active=True)
-    sources = list(sources)
+    # Categorised feeds first: an item two feeds carry is staged under the more specific one.
+    sources = sorted(sources, key=lambda s: not s.category)
     cap = int(max_items_per_feed if max_items_per_feed is not None else rss_setting("max_items_per_feed"))
 
     # When a Layer-0 fetcher is available, pull every feed's bytes concurrently over the
